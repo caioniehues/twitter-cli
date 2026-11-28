@@ -74,9 +74,22 @@ _cffi_session = None
 
 TimelineInstructionGetter = Callable[[Any], Any]
 
-# Hard safety ceiling to prevent runaway fetches; explicit --max on user lists
-# is honoured up to here (issue #50).
+# Hard safety ceiling to prevent runaway fetches; explicit --max on timelines and
+# user lists is honoured up to here (issue #50).
 _ABSOLUTE_MAX_COUNT = 10000
+
+
+def _cap_to_ceiling(count, noun):
+    # type: (int, str) -> int
+    if count > _ABSOLUTE_MAX_COUNT:
+        logger.warning(
+            "Requested %d %s exceeds the safety ceiling; fetching %d",
+            count,
+            noun,
+            _ABSOLUTE_MAX_COUNT,
+        )
+        return _ABSOLUTE_MAX_COUNT
+    return count
 
 
 # ── Session management ───────────────────────────────────────────────────
@@ -689,7 +702,7 @@ class TwitterClient:
                 raise NotFoundError(
                     "Tweet %s was not returned by the TweetDetail response" % tweet_id
                 )
-            limit = min(count, getattr(self, "_max_count", count))
+            limit = min(count, _ABSOLUTE_MAX_COUNT)
             tweets = ([focal_tweet] + [tweet for tweet in tweets if tweet.id != tweet_id])[:limit]
 
         if return_cursor:
@@ -1224,8 +1237,8 @@ class TwitterClient:
         if count <= 0:
             return ([], None) if return_cursor else []
 
-        # Enforce max count cap
-        count = min(count, self._max_count)
+        # Honour explicit counts beyond rateLimit.maxCount up to the safety ceiling (issue #50).
+        count = _cap_to_ceiling(count, "tweets")
 
         tweets = []  # type: List[Tweet]
         seen_ids = set()  # type: Set[str]
@@ -1295,13 +1308,7 @@ class TwitterClient:
         """
         if count <= 0:
             return []
-        if count > _ABSOLUTE_MAX_COUNT:
-            logger.warning(
-                "Requested %d users exceeds the safety ceiling; fetching %d",
-                count,
-                _ABSOLUTE_MAX_COUNT,
-            )
-            count = _ABSOLUTE_MAX_COUNT
+        count = _cap_to_ceiling(count, "users")
         users = []  # type: List[UserProfile]
         seen_ids = set()  # type: Set[str]
         cursor = None  # type: Optional[str]

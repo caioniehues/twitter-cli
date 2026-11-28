@@ -281,7 +281,7 @@ rateLimit:
   requestDelay: 2.5     # base delay between requests (randomized ×0.7–1.5)
   maxRetries: 3          # retry count on rate limit (429)
   retryBaseDelay: 5.0    # base delay for exponential backoff
-  maxCount: 200          # default pagination cap (explicit --max can exceed up to 10,000)
+  maxCount: 200          # cap for news fetches (explicit --max on timelines/user lists can go up to 10,000)
 ```
 
 Fetch behavior:
