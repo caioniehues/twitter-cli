@@ -440,6 +440,42 @@ def _iter_zen_cookie_files() -> List[str]:
             os.path.join(home, ".var", "app", "app.zen_browser.zen", "zen"),
             os.path.join(home, ".var", "app", "app.zen_browser.zen", ".zen"),
         ]
+    return _iter_gecko_cookie_files(roots)
+
+
+def _iter_firefox_cookie_files() -> List[str]:
+    """Discover Firefox profiles across Linux, macOS, and Windows.
+
+    browser-cookie3 only knows the legacy ``~/.mozilla/firefox`` and Snap paths on
+    Linux; Firefox 147+ stores new profiles under ``$XDG_CONFIG_HOME/mozilla/firefox``.
+    """
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        roots = [os.path.join(home, "Library", "Application Support", "Firefox")]
+    elif sys.platform == "win32":
+        roots = [
+            os.path.join(os.environ[env], "Mozilla", "Firefox")
+            for env in ("APPDATA", "LOCALAPPDATA")
+            if os.environ.get(env)
+        ]
+    else:
+        flatpak = os.path.join(home, ".var", "app", "org.mozilla.firefox")
+        roots = [
+            os.path.join(
+                os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"),
+                "mozilla",
+                "firefox",
+            ),
+            os.path.join(home, ".mozilla", "firefox"),
+            os.path.join(home, "snap", "firefox", "common", ".mozilla", "firefox"),
+            os.path.join(flatpak, "config", "mozilla", "firefox"),
+            os.path.join(flatpak, ".mozilla", "firefox"),
+        ]
+    return _iter_gecko_cookie_files(roots)
+
+
+def _iter_gecko_cookie_files(roots: List[str]) -> List[str]:
+    """Return cookies.sqlite paths for Gecko profiles under *roots*, default profile first."""
     paths: List[str] = []
     seen = set()
     for root in roots:
@@ -447,7 +483,7 @@ def _iter_zen_cookie_files() -> List[str]:
         try:
             config.read(os.path.join(root, "profiles.ini"), encoding="utf-8")
         except (configparser.Error, OSError, UnicodeError) as exc:
-            logger.debug("Could not read Zen profiles.ini at %s: %s", root, exc)
+            logger.debug("Could not read profiles.ini at %s: %s", root, exc)
             config = configparser.ConfigParser(interpolation=None)
         # Prefer the install default over the legacy Default=1 profile (like Firefox).
         defaults = [
@@ -536,10 +572,13 @@ def _extract_in_process() -> Tuple[Optional[Dict[str, str]], List[str]]:
             diagnostics.append("%s: %s" % (name, e))
             continue
 
-        if name in _CHROMIUM_BASE_DIRS or name in (_CUSTOM_CHROMIUM_BROWSER, "zen"):
-            cookie_files = (
-                _iter_zen_cookie_files() if name == "zen" else _iter_chrome_cookie_files(name)
-            )
+        if name in _CHROMIUM_BASE_DIRS or name in (_CUSTOM_CHROMIUM_BROWSER, "zen", "firefox"):
+            if name == "zen":
+                cookie_files = _iter_zen_cookie_files()
+            elif name == "firefox":
+                cookie_files = _iter_firefox_cookie_files()
+            else:
+                cookie_files = _iter_chrome_cookie_files(name)
             if not cookie_files:
                 if name == _CUSTOM_CHROMIUM_BROWSER:
                     attempts.append("%s=not-found" % name)
@@ -576,7 +615,7 @@ def _extract_in_process() -> Tuple[Optional[Dict[str, str]], List[str]]:
                     return cookies, diagnostics
                 attempts.append("%s[%s]=no-cookies" % (name, profile_name))
         else:
-            # Non-Chromium (Firefox): use default behavior
+            # Browsers without profile discovery: use browser-cookie3's default lookup
             try:
                 jar = fn()
             except Exception as e:
@@ -617,6 +656,7 @@ CHROMIUM_BASE_DIRS = {
 }
 CUSTOM_CHROMIUM_BROWSER = "custom-chromium"
 ZEN_COOKIE_FILES = __ZEN_COOKIE_FILES__
+FIREFOX_COOKIE_FILES = __FIREFOX_COOKIE_FILES__
 
 def custom_chromium_user_data_dir():
     root = os.environ.get("TWITTER_CHROMIUM_USER_DATA_DIR", "").strip()
@@ -742,8 +782,13 @@ for name in browser_order:
     except AttributeError as exc:
         attempts.append(f"{name}=missing-loader: {exc}")
         continue
-    if name in CHROMIUM_BASE_DIRS or name in (CUSTOM_CHROMIUM_BROWSER, "zen"):
-        cookie_files = ZEN_COOKIE_FILES if name == "zen" else iter_cookie_files(name)
+    if name in CHROMIUM_BASE_DIRS or name in (CUSTOM_CHROMIUM_BROWSER, "zen", "firefox"):
+        if name == "zen":
+            cookie_files = ZEN_COOKIE_FILES
+        elif name == "firefox":
+            cookie_files = FIREFOX_COOKIE_FILES
+        else:
+            cookie_files = iter_cookie_files(name)
         if not cookie_files:
             if name == CUSTOM_CHROMIUM_BROWSER:
                 attempts.append(f"{name}=not-found")
@@ -792,7 +837,9 @@ print(json.dumps({
 }))
 sys.exit(1)
 '''
-    extract_script = extract_script.replace("__ZEN_COOKIE_FILES__", repr(_iter_zen_cookie_files()))
+    extract_script = extract_script.replace(
+        "__ZEN_COOKIE_FILES__", repr(_iter_zen_cookie_files())
+    ).replace("__FIREFOX_COOKIE_FILES__", repr(_iter_firefox_cookie_files()))
 
     diagnostics: List[str] = []
 

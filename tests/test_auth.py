@@ -530,10 +530,68 @@ def test_zen_profile_discovery(monkeypatch, tmp_path, platform, relative) -> Non
     assert auth._iter_zen_cookie_files() == [str(cookie_file)]
 
 
+@pytest.mark.parametrize(
+    "platform,relative",
+    [
+        ("linux", ".config/mozilla/firefox/abc.default-release/cookies.sqlite"),
+        ("linux", ".mozilla/firefox/abc.default-release/cookies.sqlite"),
+        ("linux", "snap/firefox/common/.mozilla/firefox/abc.default/cookies.sqlite"),
+        ("linux", ".var/app/org.mozilla.firefox/config/mozilla/firefox/abc.default/cookies.sqlite"),
+        ("linux", ".var/app/org.mozilla.firefox/.mozilla/firefox/abc.default/cookies.sqlite"),
+        ("darwin", "Library/Application Support/Firefox/Profiles/abc.default/cookies.sqlite"),
+        ("win32", "Mozilla/Firefox/Profiles/abc.default/cookies.sqlite"),
+    ],
+)
+def test_firefox_profile_discovery(monkeypatch, tmp_path, platform, relative) -> None:
+    monkeypatch.setattr(auth.sys, "platform", platform)
+    monkeypatch.setattr(auth.os.path, "expanduser", lambda _: str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    cookie_file = tmp_path / relative
+    cookie_file.parent.mkdir(parents=True)
+    cookie_file.touch()
+    assert auth._iter_firefox_cookie_files() == [os.path.normpath(str(cookie_file))]
+
+
+def test_firefox_prefers_install_default_profile(monkeypatch, tmp_path) -> None:
+    """profiles.ini [Install*] Default= wins over the legacy Default=1 profile."""
+    monkeypatch.setattr(auth.sys, "platform", "linux")
+    monkeypatch.setattr(auth.os.path, "expanduser", lambda _: str(tmp_path))
+    root = tmp_path / ".config" / "mozilla" / "firefox"
+    for profile in ("a.default", "b.default-release"):
+        (root / profile).mkdir(parents=True)
+        (root / profile / "cookies.sqlite").touch()
+    (root / "profiles.ini").write_text(
+        "[Profile1]\nName=default\nIsRelative=1\nPath=a.default\nDefault=1\n\n"
+        "[Profile0]\nName=default-release\nIsRelative=1\nPath=b.default-release\n\n"
+        "[Install4F96D1932A9F858E]\nDefault=b.default-release\nLocked=1\n",
+        encoding="utf-8",
+    )
+    assert auth._iter_firefox_cookie_files() == [
+        str(root / "b.default-release" / "cookies.sqlite"),
+        str(root / "a.default" / "cookies.sqlite"),
+    ]
+
+
+def test_firefox_without_discovered_profiles_uses_default_loader(monkeypatch) -> None:
+    monkeypatch.setenv("TWITTER_BROWSER", "firefox")
+    monkeypatch.setattr(auth, "_iter_firefox_cookie_files", lambda: [])
+    jar = [
+        SimpleNamespace(domain=".x.com", name=name, value=value)
+        for name, value in [("auth_token", "token"), ("ct0", "csrf")]
+    ]
+    fake_module = SimpleNamespace(firefox=lambda: jar)
+    monkeypatch.setitem(sys.modules, "browser_cookie3", fake_module)
+    cookies, _ = auth._extract_in_process()
+    assert cookies is not None and cookies["auth_token"] == "token"
+
+
+@pytest.mark.parametrize("browser", ["zen", "firefox"])
 @pytest.mark.parametrize("subprocess_mode", [False, True])
-def test_zen_extracts_from_later_profile(monkeypatch, subprocess_mode) -> None:
-    monkeypatch.setenv("TWITTER_BROWSER", " ZEN ")
-    monkeypatch.setattr(auth, "_iter_zen_cookie_files", lambda: ["empty", "broken", "valid"])
+def test_gecko_extracts_from_later_profile(monkeypatch, subprocess_mode, browser) -> None:
+    monkeypatch.setenv("TWITTER_BROWSER", " %s " % browser.upper())
+    other = "firefox" if browser == "zen" else "zen"
+    monkeypatch.setattr(auth, "_iter_%s_cookie_files" % browser, lambda: ["empty", "broken", "valid"])
+    monkeypatch.setattr(auth, "_iter_%s_cookie_files" % other, lambda: [])
     calls = []
 
     def firefox(cookie_file=None):
@@ -549,7 +607,7 @@ def test_zen_extracts_from_later_profile(monkeypatch, subprocess_mode) -> None:
 
     fake_module = SimpleNamespace(firefox=firefox)
     for name in ("arc", "chrome", "edge", "brave", "vivaldi"):
-        setattr(fake_module, name, lambda: pytest.fail("Zen should succeed first"))
+        setattr(fake_module, name, lambda: pytest.fail("%s should succeed first" % browser))
     monkeypatch.setitem(sys.modules, "browser_cookie3", fake_module)
     if subprocess_mode:
         import contextlib

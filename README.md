@@ -336,6 +336,7 @@ Mode behavior:
   - Re-login to `x.com` and retry.
 
 - `Unable to get key for cookie decryption` (macOS Keychain)
+  - Firefox profiles are discovered via `profiles.ini` (install default first) in `$XDG_CONFIG_HOME/mozilla/firefox` (Firefox 147+ on Linux), `~/.mozilla/firefox`, Snap and Flatpak paths.
   - **SSH sessions**: Keychain is locked by default over SSH. Run:
     ```bash
     security unlock-keychain ~/Library/Keychains/login.keychain-db
@@ -665,6 +666,7 @@ score = likes_w * likes
   - **本地终端**：打开 **钥匙串访问** → 搜索 **"\<浏览器\> Safe Storage"** → **访问控制** → 添加你的终端 app → **保存更改**。
   - 或在弹出 Keychain 授权时点击 **"始终允许"**。
 - 报错 `Twitter API error 404`：通常是 queryId 轮换，重试即可。
+- Firefox 通过 `profiles.ini` 发现配置文件（优先安装默认配置），搜索 `$XDG_CONFIG_HOME/mozilla/firefox`（Linux 上 Firefox 147+）、`~/.mozilla/firefox`、Snap 和 Flatpak 路径。
 
 - **Windows 下 pipe/subprocess 无法捕获输出**（AI agent 集成场景）
   - 这是 **ConPTY** 伪终端的问题，不是 twitter-cli 的 bug。Windows Terminal 的 ConPTY 可能拦截有网络延迟的命令的管道输出。

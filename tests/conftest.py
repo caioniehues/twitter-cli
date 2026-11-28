@@ -20,8 +20,12 @@ def _isolate_env_and_caches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     from twitter_cli import graphql as graphql_mod
 
     for key in list(os.environ):
-        if key.startswith("TWITTER_") or key == "XDG_CONFIG_HOME":
+        if key.startswith("TWITTER_") or key in ("XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
             monkeypatch.delenv(key, raising=False)
+    # Keep browser profile discovery (Firefox/Zen/Chromium) away from the host's real profiles.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
 
     cache_dir = tmp_path / ".twitter-cli-test-cache"
     monkeypatch.setattr(cache_mod, "_CACHE_DIR", cache_dir)
