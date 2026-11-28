@@ -692,6 +692,143 @@ def bookmarks(ctx, max_count, cursor, as_json, as_yaml, output_file, do_filter, 
         )
 
 
+@bookmarks.command(name="export")
+@click.argument("output_path", type=click.Path(dir_okay=False))
+@click.option(
+    "--max",
+    "-n",
+    "max_count",
+    type=int,
+    default=None,
+    help="Stop after about this many new bookmarks (rounded up to a full page). Default: all, up to 10,000 per run.",
+)
+@click.option("--restart", is_flag=True, help="Discard the existing export and its saved position, then start over.")
+@click.option(
+    "--fetch-links",
+    is_flag=True,
+    help="Also save each linked page as Markdown (needs the `defuddle` CLI on PATH).",
+)
+@structured_output_options
+def bookmarks_export(output_path, max_count, restart, fetch_links, as_json, as_yaml):
+    # type: (str, Optional[int], bool, bool, bool, bool) -> None
+    """Export all bookmarks to a JSONL file, resumably.
+
+    Bookmarks are appended to OUTPUT_PATH (one JSON object per line) as each
+    page arrives, and the position is saved to OUTPUT_PATH.state.json. If the
+    export stops (rate limit, network error, Ctrl-C), run the same command
+    again to continue. Rerunning a finished export rescans and appends only
+    bookmarks that are not in the file yet.
+
+    \b
+      twitter bookmarks export bookmarks.jsonl
+      twitter bookmarks export bookmarks.jsonl --fetch-links
+      twitter bookmarks export bookmarks.jsonl --restart
+    """
+    from .bookmark_export import (
+        BookmarkExporter,
+        find_defuddle,
+        load_state,
+        read_exported_ids,
+        state_path_for,
+    )
+    from .client import _ABSOLUTE_MAX_COUNT
+
+    mode = _structured_mode(as_json=as_json, as_yaml=as_yaml)
+    details = {"action": "bookmarks_export", "output": output_path}
+    try:
+        count = _resolve_fetch_count(max_count, _ABSOLUTE_MAX_COUNT)
+    except RuntimeError as exc:
+        _handle_structured_runtime_error(exc, mode=mode, details=details)
+        return
+
+    def note(message):
+        # type: (str) -> None
+        if not mode:
+            console.print(message)
+
+    if restart:
+        for path in (output_path, state_path_for(output_path)):
+            Path(path).unlink(missing_ok=True)
+
+    defuddle = None
+    if fetch_links:
+        defuddle = find_defuddle()
+        if defuddle is None:
+            logger.warning("--fetch-links: `defuddle` not found on PATH; exporting without linked pages")
+            note("[yellow]⚠️  defuddle not found on PATH (bun install -g defuddle); skipping linked pages.[/yellow]")
+
+    try:
+        seen_ids = read_exported_ids(output_path)
+    except OSError as exc:
+        _handle_structured_runtime_error(
+            InvalidInputError("Cannot read %s: %s" % (output_path, exc)), mode=mode, details=details
+        )
+        return
+    state = load_state(output_path) or {}
+    start_cursor = None if state.get("complete") else state.get("cursor")
+    if start_cursor:
+        note("↩️  Resuming export into %s (%d already saved)" % (output_path, len(seen_ids)))
+    elif seen_ids:
+        note("🔄 Rescanning bookmarks; only ones missing from %s are appended" % output_path)
+    else:
+        note("🔖 Exporting bookmarks to %s" % output_path)
+
+    exporter = BookmarkExporter(
+        output_path,
+        seen_ids,
+        defuddle=defuddle,
+        on_progress=lambda page, added, total: note(
+            "  page %d: +%d new (%d in file)" % (page, added, total)
+        ),
+    )
+    config = load_config()
+    error = None  # type: Optional[Exception]
+    interrupted = False
+    try:
+        client = _get_client(config, quiet=bool(mode))
+        client.fetch_bookmarks(count, cursor=start_cursor, on_page=exporter.handle_page)
+    except (TwitterError, RuntimeError, OSError) as exc:
+        error = exc
+    except KeyboardInterrupt:
+        interrupted = True
+
+    summary = {
+        "output": output_path,
+        "state": state_path_for(output_path),
+        "added": exporter.written,
+        "total": exporter.total,
+        "pages": exporter.pages,
+        "complete": exporter.complete,
+        "linksFetched": bool(defuddle),
+    }
+    if error is not None or interrupted:
+        reason = "interrupted" if interrupted else str(error)
+        message = "Export stopped after %d new bookmarks (%s). Run the same command again to resume." % (
+            exporter.written,
+            reason,
+        )
+        if error is not None:
+            if _emit_mode_payload(error_payload(_error_code_from_exc(error), message, details=summary), mode):
+                raise SystemExit(1)
+            console.print("[red]❌ %s[/red]" % message)
+            raise SystemExit(1)
+        if not mode:
+            console.print("\n[yellow]%s[/yellow]" % message)
+        else:
+            emit_error("interrupted", message, as_json=as_json, as_yaml=as_yaml, details=summary)
+        raise SystemExit(130)
+
+    if _emit_mode_payload(summary, mode):
+        return
+    if exporter.complete:
+        console.print("[green]✅ Done: %d new, %d total in %s[/green]" % (exporter.written, exporter.total, output_path))
+    else:
+        console.print(
+            "[green]✅ Saved %d new (%d total). More bookmarks remain; run again to continue.[/green]"
+            % (exporter.written, exporter.total)
+        )
+
+
 @bookmarks.command(name="folders")
 @click.argument("folder_id", required=False, default=None)
 @click.option("--max", "-n", "max_count", type=int, default=None, help="Max tweets to fetch from folder.")

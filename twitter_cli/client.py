@@ -393,12 +393,13 @@ class TwitterClient:
             return_cursor=return_cursor,
         )
 
-    def fetch_bookmarks(self, count=50, cursor=None, return_cursor=False):
-        # type: (int, Optional[str], bool) -> Any
+    def fetch_bookmarks(self, count=50, cursor=None, return_cursor=False, on_page=None):
+        # type: (int, Optional[str], bool, Optional[Callable[[List[Tweet], Optional[str]], None]]) -> Any
         """Fetch bookmarked tweets.
 
         When ``return_cursor`` is True, returns ``(tweets, next_cursor)`` for
-        resumable batched pagination.
+        resumable batched pagination. ``on_page(new_tweets, next_cursor)`` is
+        called after every page (``next_cursor`` is None once exhausted).
         """
         def get_instructions(data):
             # type: (Any) -> Any
@@ -413,6 +414,7 @@ class TwitterClient:
             get_instructions,
             start_cursor=cursor,
             return_cursor=return_cursor,
+            on_page=on_page,
         )
 
     def fetch_bookmark_folders(self):
@@ -1222,8 +1224,8 @@ class TwitterClient:
 
     # ── Internal: timeline / user list fetchers ──────────────────────
 
-    def _fetch_timeline(self, operation_name, count, get_instructions, extra_variables=None, override_base_variables=False, field_toggles=None, use_post=False, include_promoted=False, start_cursor=None, return_cursor=False, truncate=True):
-        # type: (str, int, Callable[[Any], Any], Optional[Dict[str, Any]], bool, Optional[Dict[str, Any]], bool, bool, Optional[str], bool, bool) -> Any
+    def _fetch_timeline(self, operation_name, count, get_instructions, extra_variables=None, override_base_variables=False, field_toggles=None, use_post=False, include_promoted=False, start_cursor=None, return_cursor=False, truncate=True, on_page=None):
+        # type: (str, int, Callable[[Any], Any], Optional[Dict[str, Any]], bool, Optional[Dict[str, Any]], bool, bool, Optional[str], bool, bool, Optional[Callable[[List[Tweet], Optional[str]], None]]) -> Any
         """Generic timeline fetcher with pagination and deduplication.
 
         Args:
@@ -1233,6 +1235,9 @@ class TwitterClient:
             use_post: If True, send request via POST instead of GET. Required for
                 endpoints like SearchTimeline that Twitter migrated to POST.
             truncate: If True (default), slice returned tweets to ``count``.
+            on_page: Optional ``callback(new_tweets, next_cursor)`` run after each
+                page with the newly seen tweets and the cursor that continues
+                after them (None when pagination is exhausted).
         """
         if count <= 0:
             return ([], None) if return_cursor else []
@@ -1270,10 +1275,16 @@ class TwitterClient:
                 data = self._graphql_get(operation_name, variables, FEATURES, field_toggles=field_toggles)
             new_tweets, next_cursor = parse_timeline_response(data, get_instructions)
 
+            added = []  # type: List[Tweet]
             for tweet in new_tweets:
                 if tweet.id and tweet.id not in seen_ids:
                     seen_ids.add(tweet.id)
                     tweets.append(tweet)
+                    added.append(tweet)
+
+            if on_page is not None:
+                exhausted = not next_cursor or next_cursor == cursor
+                on_page(added, None if exhausted else next_cursor)
 
             if not next_cursor:
                 continuation_cursor = None

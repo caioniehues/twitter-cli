@@ -34,6 +34,9 @@ error:
 - `status` returns `data.authenticated` plus `data.user`
 - `whoami` returns `data.user`
 - write commands (`post`, `reply`, `quote`, `article-publish`, etc.) also support explicit `--json` / `--yaml`
+- with `--dry-run`, write commands send nothing and return `data.dryRun: true` plus `data.action` and the target fields; `post`/`reply`/`quote` add `text`, `weightedLength`, `longForm`, `images`, `videos`
+- `delete` without `--yes` in a non-interactive session fails with `invalid_input`
+- `bookmarks export <file>` returns `data` with `output`, `state`, `added`, `total`, `pages`, `complete`, `linksFetched`; on failure the error `details` carry the same fields (progress is kept; rerun to resume). Each JSONL line is a tweet object, plus `links[]` (`url`, `title`, `domain`, `markdown`, or `url` + `error`) with `--fetch-links`
 
 ## Tweet & Media Fields
 

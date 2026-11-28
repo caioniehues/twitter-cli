@@ -160,6 +160,8 @@ twitter bookmarks                      # Bookmarked tweets
 twitter bookmarks --cursor "<cursor>"  # Paginate bookmarks
 twitter bookmarks --full-text          # Full text in bookmarks table
 twitter bookmarks --max 30 --yaml
+twitter bookmarks export bookmarks.jsonl  # Export ALL bookmarks to JSONL (resumable: rerun after 429/interrupt)
+twitter bookmarks export bookmarks.jsonl --fetch-links  # + linked pages as Markdown via `defuddle`
 twitter news --max 20                  # Explore > News personalized stories
 twitter search "keyword"               # Search tweets
 twitter search "AI agent" -t Latest --max 50

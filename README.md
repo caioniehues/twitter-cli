@@ -112,6 +112,8 @@ twitter bookmarks
 twitter bookmarks --cursor "<next-cursor-from-previous-response>"
 twitter bookmarks --full-text
 twitter bookmarks --max 30 --yaml
+twitter bookmarks export bookmarks.jsonl              # Export all bookmarks to JSONL; rerun to resume after a 429/Ctrl-C
+twitter bookmarks export bookmarks.jsonl --fetch-links  # Also save linked pages as Markdown (needs `defuddle` on PATH)
 
 # Explore News
 twitter news --max 20
@@ -334,13 +336,13 @@ Mode behavior:
 - `No Twitter cookies found`
   - Ensure you are logged in to `x.com` in a supported browser (Arc/Chrome/Edge/Firefox/Brave/Vivaldi/Zen) or point to a custom directory with `TWITTER_CHROMIUM_USER_DATA_DIR`.
   - Or set `TWITTER_COOKIE_STRING` (recommended for headless/Windows Chrome >=127) or `TWITTER_AUTH_TOKEN` + `TWITTER_CT0` manually.
+  - Firefox profiles are discovered via `profiles.ini` (install default first) in `$XDG_CONFIG_HOME/mozilla/firefox` (Firefox 147+ on Linux), `~/.mozilla/firefox`, Snap and Flatpak paths.
   - Run with `-v` or `twitter doctor` to see diagnostics.
 
 - `Cookie expired or invalid (HTTP 401/403)`
   - Re-login to `x.com` and retry.
 
 - `Unable to get key for cookie decryption` (macOS Keychain)
-  - Firefox profiles are discovered via `profiles.ini` (install default first) in `$XDG_CONFIG_HOME/mozilla/firefox` (Firefox 147+ on Linux), `~/.mozilla/firefox`, Snap and Flatpak paths.
   - **SSH sessions**: Keychain is locked by default over SSH. Run:
     ```bash
     security unlock-keychain ~/Library/Keychains/login.keychain-db
@@ -499,6 +501,8 @@ twitter feed --cursor "<上一页返回的 nextCursor>"
 twitter bookmarks
 twitter bookmarks --cursor "<上一页返回的 nextCursor>"
 twitter bookmarks --full-text
+twitter bookmarks export bookmarks.jsonl              # 全量导出收藏到 JSONL；遇到 429/Ctrl-C 后重新运行即可续传
+twitter bookmarks export bookmarks.jsonl --fetch-links  # 同时用 defuddle 将链接页面保存为 Markdown（需 PATH 中有 `defuddle`）
 
 # Explore 新闻
 twitter news --max 20
@@ -662,6 +666,7 @@ score = likes_w * likes
 ### 常见问题
 
 - 报错 `No Twitter cookies found`：请先登录 `x.com`，并确认浏览器为 Arc/Chrome/Edge/Firefox/Brave/Vivaldi/Zen 之一（或通过 `TWITTER_CHROMIUM_USER_DATA_DIR` 指定目录），或手动设置 `TWITTER_COOKIE_STRING` / `TWITTER_AUTH_TOKEN` + `TWITTER_CT0`。
+- Firefox 通过 `profiles.ini` 发现配置文件（优先安装默认配置），搜索 `$XDG_CONFIG_HOME/mozilla/firefox`（Linux 上 Firefox 147+）、`~/.mozilla/firefox`、Snap 和 Flatpak 路径。
 - 如需查看浏览器提取细节或环境状态，可加 `-v` 或运行 `twitter doctor`。
 - 报错 `Cookie expired or invalid`：Cookie 过期，重新登录后重试。
 - 报错 `Unable to get key for cookie decryption`（macOS Keychain 问题）：
@@ -672,7 +677,6 @@ score = likes_w * likes
   - **本地终端**：打开 **钥匙串访问** → 搜索 **"\<浏览器\> Safe Storage"** → **访问控制** → 添加你的终端 app → **保存更改**。
   - 或在弹出 Keychain 授权时点击 **"始终允许"**。
 - 报错 `Twitter API error 404`：通常是 queryId 轮换，重试即可。
-- Firefox 通过 `profiles.ini` 发现配置文件（优先安装默认配置），搜索 `$XDG_CONFIG_HOME/mozilla/firefox`（Linux 上 Firefox 147+）、`~/.mozilla/firefox`、Snap 和 Flatpak 路径。
 
 - **Windows 下 pipe/subprocess 无法捕获输出**（AI agent 集成场景）
   - 这是 **ConPTY** 伪终端的问题，不是 twitter-cli 的 bug。Windows Terminal 的 ConPTY 可能拦截有网络延迟的命令的管道输出。
