@@ -71,6 +71,22 @@ def structured_output_options(command: Callable) -> Callable:
     return command
 
 
+def write_command_options(*, confirmable: bool = False) -> Callable[[Callable], Callable]:
+    """Add --dry-run (and --yes/-y for commands that ask for confirmation) to a write command."""
+
+    def decorator(command: Callable) -> Callable:
+        if confirmable:
+            command = click.option(
+                "--yes", "-y", "skip_confirm", is_flag=True, help="Don't ask for confirmation."
+            )(command)
+        command = click.option(
+            "--dry-run", "dry_run", is_flag=True, help="Show what would be sent without sending it."
+        )(command)
+        return command
+
+    return decorator
+
+
 def emit_structured(data: Any, *, as_json: bool, as_yaml: bool) -> bool:
     """Emit structured output and return True when used."""
     fmt = default_structured_format(as_json=as_json, as_yaml=as_yaml)

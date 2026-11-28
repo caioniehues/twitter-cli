@@ -12,7 +12,9 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-DEFAULT_CONFIG: Dict[str, Dict[str, Any]] = {
+DEFAULT_CONFIG: Dict[str, Any] = {
+    # Ask "Send?" before post/reply/quote/article-publish in an interactive terminal.
+    "confirm": True,
     "fetch": {
         "count": 50,
     },
@@ -144,6 +146,8 @@ def _normalize_config(config: Dict[str, Any]) -> Dict[str, Any]:
     filter_config["weights"] = normalized_weights
     merged["filter"] = filter_config
 
+    merged["confirm"] = _as_bool(merged.get("confirm"), True)
+
     # Normalize rateLimit section
     rl = merged.get("rateLimit")
     if not isinstance(rl, dict):
@@ -164,6 +168,21 @@ def _as_int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    """Best-effort bool conversion (YAML bools, or strings like 'false'/'no'/'0')."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "on", "1"}:
+            return True
+        if lowered in {"false", "no", "off", "0"}:
+            return False
+    if isinstance(value, int):
+        return bool(value)
+    return default
 
 
 def _as_float(value: Any, default: float) -> float:

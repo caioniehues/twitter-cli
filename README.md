@@ -172,7 +172,9 @@ twitter post "reply text" --reply-to 1234567890
 twitter reply 1234567890 "Nice!" -i screenshot.png  # Reply with image
 twitter quote 1234567890 "Look" -i chart.png        # Quote with image
 twitter post "Hello from twitter-cli!" --json
-twitter delete 1234567890
+twitter post "Draft" --dry-run                     # Show what would be sent (text, weighted length, long-form, media); sends nothing
+twitter post "Ship it" --yes                       # Skip the "Send?" prompt (only asked in an interactive terminal)
+twitter delete 1234567890                          # Asks "Are you sure?"; pass --yes when not in a terminal
 twitter like 1234567890
 twitter like 1234567890 --yaml
 twitter unlike 1234567890
@@ -258,6 +260,8 @@ Using a proxy can help reduce IP-based rate limiting risks.
 Create `config.yaml` in your working directory or `~/.twitter-cli/config.yaml` (search order: explicit path → `./config.yaml` → `~/.twitter-cli/config.yaml` → built-in defaults):
 
 ```yaml
+confirm: true           # ask "Send?" before post/reply/quote/article-publish in an interactive terminal
+
 fetch:
   count: 50
 
@@ -550,7 +554,9 @@ twitter post "回复内容" --reply-to 1234567890
 twitter reply 1234567890 "回复" -i screenshot.png   # 带图回复
 twitter quote 1234567890 "评论" -i chart.png        # 带图引用
 twitter post "你好，世界！" --json
-twitter delete 1234567890
+twitter post "草稿" --dry-run                       # 预览将发送的内容（不发送）
+twitter post "发布" --yes                           # 跳过 "Send?" 确认（仅在交互终端中询问）
+twitter delete 1234567890                          # 会询问确认；非终端环境需加 --yes
 twitter like 1234567890
 twitter like 1234567890 --yaml
 twitter unlike 1234567890

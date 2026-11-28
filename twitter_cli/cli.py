@@ -81,7 +81,9 @@ from .output import (
     structured_output_options,
     success_payload,
     use_rich_output,
+    write_command_options,
 )
+from .text import CREATE_NOTE_TWEET_OPERATION, tweet_create_route
 from .serialization import (
     tweet_to_dict,
     tweets_from_json,
@@ -256,6 +258,63 @@ def _emit_mode_payload(payload: object, mode: StructuredMode) -> bool:
     return True
 
 
+def _echo_preview(preview: Dict[str, Any], *, err: bool) -> None:
+    for key, value in preview.items():
+        if value is None or value == [] or value == ():
+            continue
+        if isinstance(value, (list, tuple)):
+            value = ", ".join(str(item) for item in value)
+        click.echo("  %s: %s" % (key, value), err=err)
+
+
+def _stdin_is_interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _confirm_write(
+    preview: Dict[str, Any], *, confirm: str, mode: StructuredMode, config: Dict[str, Any]
+) -> None:
+    """Ask before a write; exit 1 without sending when declined."""
+    interactive = _stdin_is_interactive()
+    if confirm == "destructive":
+        if not interactive:
+            raise InvalidInputError(
+                "Confirmation required but stdin is not a terminal; pass --yes to proceed."
+            )
+        prompt, default = "Are you sure?", False
+    else:
+        if not interactive or mode or not config.get("confirm", True):
+            return
+        prompt, default = "Send?", True
+    click.echo("About to send:", err=True)
+    _echo_preview(preview, err=True)
+    try:
+        accepted = click.confirm(prompt, default=default, err=True)
+    except click.Abort:  # Ctrl-C / EOF at the prompt
+        accepted = False
+    if not accepted:
+        click.echo("Cancelled; nothing was sent.", err=True)
+        raise SystemExit(1)
+
+
+def _tweet_preview(action, text, images, videos, **refs):
+    # type: (str, str, tuple, tuple, Any) -> Dict[str, Any]
+    """Describe a post/reply/quote for --dry-run and the confirmation prompt."""
+    operation, weighted_length = tweet_create_route(text)
+    preview = {"action": action}  # type: Dict[str, Any]
+    preview.update({key: value for key, value in refs.items() if value})
+    preview.update(
+        {
+            "text": text,
+            "weightedLength": weighted_length,
+            "longForm": operation == CREATE_NOTE_TWEET_OPERATION,
+            "images": list(images),
+            "videos": list(videos),
+        }
+    )
+    return preview
+
+
 def _print_lines(lines: List[str], mode: StructuredMode) -> None:
     if mode:
         return
@@ -285,10 +344,36 @@ def _run_write_command(
     progress_lines: Optional[List[str]] = None,
     success_lines: Optional[List[str]] = None,
     error_details: Optional[Dict[str, Any]] = None,
+    dry_run: bool = False,
+    preview: Optional[Dict[str, Any]] = None,
+    confirm: Optional[str] = None,
+    skip_confirm: bool = False,
 ) -> Optional[WritePayload]:
+    """Run a write operation with optional dry-run and confirmation.
+
+    ``preview`` describes what would be sent (defaults to ``error_details``).
+    ``confirm`` is None (never ask), ``"send"`` (ask in an interactive terminal
+    with human output when config ``confirm`` is on) or ``"destructive"``
+    (always ask; refuse without --yes when stdin is not a terminal).
+    """
     mode = _structured_mode(as_json=as_json, as_yaml=as_yaml)
+    action_preview = dict(preview if preview is not None else (error_details or {}))
+    if dry_run:
+        if not _emit_mode_payload({"success": True, "dryRun": True, **action_preview}, mode):
+            console.print("[yellow]Dry run: nothing was sent.[/yellow]")
+            _echo_preview(action_preview, err=False)
+        return None
+
+    config = load_config()
+    if confirm and not skip_confirm:
+        try:
+            _confirm_write(action_preview, confirm=confirm, mode=mode, config=config)
+        except (TwitterError, RuntimeError) as exc:
+            _handle_structured_runtime_error(exc, mode=mode, details=error_details)
+            return None
+
     try:
-        client = _get_client(load_config())
+        client = _get_client(config)
         _print_lines(progress_lines or [], mode)
         payload = operation(client)
     except (TwitterError, RuntimeError) as exc:
@@ -1107,8 +1192,9 @@ def article(ctx, tweet_id, as_json, as_yaml, as_markdown, output_file):
 @click.option("--title", "-t", required=True, help="Article title.")
 @click.option("--draft", is_flag=True, help="Create a draft without publishing.")
 @structured_output_options
-def article_publish(markdown_file, title, draft, as_json, as_yaml):
-    # type: (str, str, bool, bool, bool) -> None
+@write_command_options(confirmable=True)
+def article_publish(markdown_file, title, draft, as_json, as_yaml, dry_run, skip_confirm):
+    # type: (str, str, bool, bool, bool, bool, bool) -> None
     """Publish an X Article from a Markdown file."""
     mode = _structured_mode(as_json=as_json, as_yaml=as_yaml)
     clean_title = title.strip()
@@ -1159,6 +1245,16 @@ def article_publish(markdown_file, title, draft, as_json, as_yaml):
         progress_lines=["📝 %s..." % action],
         success_lines=["[green]✅ Article %s![/green]" % ("draft created" if draft else "published")],
         error_details={"action": "article_publish", "title": clean_title, "draft": draft},
+        dry_run=dry_run,
+        preview={
+            "action": "article_publish",
+            "title": clean_title,
+            "draft": draft,
+            "file": markdown_file,
+            "blocks": len(content_state.get("blocks", [])),
+        },
+        confirm="send",
+        skip_confirm=skip_confirm,
     )
     if payload and not mode:
         console.print("🔗 %s" % payload["url"])
@@ -1342,8 +1438,18 @@ def _normalize_tweet_id_guarded(tweet_id, *, mode, details):
         return None
 
 
-def _write_action(emoji, action_desc, client_method, tweet_id, as_json=False, as_yaml=False):
-    # type: (str, str, str, str, bool, bool) -> None
+def _write_action(
+    emoji,
+    action_desc,
+    client_method,
+    tweet_id,
+    as_json=False,
+    as_yaml=False,
+    dry_run=False,
+    confirm=None,
+    skip_confirm=False,
+):
+    # type: (str, str, str, str, bool, bool, bool, Optional[str], bool) -> None
     """Generic write action helper to reduce CLI command boilerplate.
 
     Emits structured JSON/YAML when piped or when OUTPUT env is set.
@@ -1369,6 +1475,9 @@ def _write_action(emoji, action_desc, client_method, tweet_id, as_json=False, as
         progress_lines=["%s %s %s..." % (emoji, action_desc, normalized_id)],
         success_lines=["[green]✅ Done.[/green]"],
         error_details={"action": action_name, "id": normalized_id},
+        dry_run=dry_run,
+        confirm=confirm,
+        skip_confirm=skip_confirm,
     )
 
 
@@ -1378,8 +1487,9 @@ def _write_action(emoji, action_desc, client_method, tweet_id, as_json=False, as
 @click.option("--image", "-i", "images", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach image (up to 4). Repeatable.")
 @click.option("--video", "-V", "videos", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach video (max 1; mp4/mov/webm up to 512 MB).")
 @structured_output_options
-def post(text, reply_to, images, videos, as_json, as_yaml):
-    # type: (str, Optional[str], tuple, tuple, bool, bool) -> None
+@write_command_options(confirmable=True)
+def post(text, reply_to, images, videos, as_json, as_yaml, dry_run, skip_confirm):
+    # type: (str, Optional[str], tuple, tuple, bool, bool, bool, bool) -> None
     """Post a new tweet. TEXT is the tweet content.
 
     Attach images with --image / -i (up to 4), or one video with --video / -V:
@@ -1413,6 +1523,10 @@ def post(text, reply_to, images, videos, as_json, as_yaml):
         progress_lines=["✏️  %s..." % action],
         success_lines=["[green]✅ Tweet posted![/green]"],
         error_details={"action": "post", "replyTo": normalized_reply_to},
+        dry_run=dry_run,
+        preview=_tweet_preview("post", text, images, videos, replyTo=normalized_reply_to),
+        confirm="send",
+        skip_confirm=skip_confirm,
     )
     if payload and not mode:
         console.print("🔗 %s" % payload["url"])
@@ -1424,8 +1538,9 @@ def post(text, reply_to, images, videos, as_json, as_yaml):
 @click.option("--image", "-i", "images", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach image (up to 4). Repeatable.")
 @click.option("--video", "-V", "videos", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach video (max 1; mp4/mov/webm up to 512 MB).")
 @structured_output_options
-def reply_tweet(tweet_id, text, images, videos, as_json, as_yaml):
-    # type: (str, str, tuple, tuple, bool, bool) -> None
+@write_command_options(confirmable=True)
+def reply_tweet(tweet_id, text, images, videos, as_json, as_yaml, dry_run, skip_confirm):
+    # type: (str, str, tuple, tuple, bool, bool, bool, bool) -> None
     """Reply to a tweet. TWEET_ID is the tweet to reply to, TEXT is the reply content."""
     _validate_media_paths(images, videos)
     mode = _structured_mode(as_json=as_json, as_yaml=as_yaml)
@@ -1454,6 +1569,10 @@ def reply_tweet(tweet_id, text, images, videos, as_json, as_yaml):
         progress_lines=["💬 Replying to %s..." % normalized_id],
         success_lines=["[green]✅ Reply posted![/green]"],
         error_details={"action": "reply", "replyTo": normalized_id},
+        dry_run=dry_run,
+        preview=_tweet_preview("reply", text, images, videos, replyTo=normalized_id),
+        confirm="send",
+        skip_confirm=skip_confirm,
     )
     if payload and not mode:
         console.print("🔗 %s" % payload["url"])
@@ -1465,8 +1584,9 @@ def reply_tweet(tweet_id, text, images, videos, as_json, as_yaml):
 @click.option("--image", "-i", "images", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach image (up to 4). Repeatable.")
 @click.option("--video", "-V", "videos", multiple=True, type=click.Path(exists=True, dir_okay=False), help="Attach video (max 1; mp4/mov/webm up to 512 MB).")
 @structured_output_options
-def quote_tweet(tweet_id, text, images, videos, as_json, as_yaml):
-    # type: (str, str, tuple, tuple, bool, bool) -> None
+@write_command_options(confirmable=True)
+def quote_tweet(tweet_id, text, images, videos, as_json, as_yaml, dry_run, skip_confirm):
+    # type: (str, str, tuple, tuple, bool, bool, bool, bool) -> None
     """Quote-tweet a tweet. TWEET_ID is the tweet to quote, TEXT is the commentary."""
     _validate_media_paths(images, videos)
     mode = _structured_mode(as_json=as_json, as_yaml=as_yaml)
@@ -1495,6 +1615,10 @@ def quote_tweet(tweet_id, text, images, videos, as_json, as_yaml):
         progress_lines=["🔄 Quoting tweet %s..." % normalized_id],
         success_lines=["[green]✅ Quote tweet posted![/green]"],
         error_details={"action": "quote", "quotedId": normalized_id},
+        dry_run=dry_run,
+        preview=_tweet_preview("quote", text, images, videos, quotedId=normalized_id),
+        confirm="send",
+        skip_confirm=skip_confirm,
     )
     if payload and not mode:
         console.print("🔗 %s" % payload["url"])
@@ -1550,8 +1674,9 @@ def whoami(as_json, as_yaml):
 @cli.command(name="follow")
 @click.argument("screen_name")
 @structured_output_options
-def follow_user(screen_name, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def follow_user(screen_name, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Follow a user. SCREEN_NAME is the @handle (without @)."""
     screen_name = screen_name.lstrip("@")
 
@@ -1567,14 +1692,16 @@ def follow_user(screen_name, as_json, as_yaml):
         progress_lines=["👤 Looking up @%s..." % screen_name, "➕ Following @%s..." % screen_name],
         success_lines=["[green]✅ Now following @%s[/green]" % screen_name],
         error_details={"action": "follow", "screenName": screen_name},
+        dry_run=dry_run,
     )
 
 
 @cli.command(name="unfollow")
 @click.argument("screen_name")
 @structured_output_options
-def unfollow_user(screen_name, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def unfollow_user(screen_name, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Unfollow a user. SCREEN_NAME is the @handle (without @)."""
     screen_name = screen_name.lstrip("@")
 
@@ -1590,89 +1717,111 @@ def unfollow_user(screen_name, as_json, as_yaml):
         progress_lines=["👤 Looking up @%s..." % screen_name, "➖ Unfollowing @%s..." % screen_name],
         success_lines=["[green]✅ Unfollowed @%s[/green]" % screen_name],
         error_details={"action": "unfollow", "screenName": screen_name},
+        dry_run=dry_run,
     )
 
 
 @cli.command(name="delete")
 @click.argument("tweet_id")
-@click.confirmation_option(prompt="Are you sure you want to delete this tweet?")
 @structured_output_options
-def delete_tweet(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
-    """Delete a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("🗑️", "Deleting tweet", "delete_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+@write_command_options(confirmable=True)
+def delete_tweet(tweet_id, as_json, as_yaml, dry_run, skip_confirm):
+    # type: (str, bool, bool, bool, bool) -> None
+    """Delete a tweet. TWEET_ID is the numeric tweet ID.
+
+    Asks for confirmation; pass --yes / -y to skip it (required when not in a terminal).
+    """
+    _write_action(
+        "🗑️",
+        "Deleting tweet",
+        "delete_tweet",
+        tweet_id,
+        as_json=as_json,
+        as_yaml=as_yaml,
+        dry_run=dry_run,
+        confirm="destructive",
+        skip_confirm=skip_confirm,
+    )
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def like(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def like(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Like a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("❤️", "Liking tweet", "like_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("❤️", "Liking tweet", "like_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def unlike(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def unlike(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Unlike a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("💔", "Unliking tweet", "unlike_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("💔", "Unliking tweet", "unlike_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def retweet(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def retweet(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Retweet a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("🔄", "Retweeting", "retweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔄", "Retweeting", "retweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def unretweet(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def unretweet(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Undo a retweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("🔄", "Undoing retweet", "unretweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔄", "Undoing retweet", "unretweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def favorite(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def favorite(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Bookmark (favorite) a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("🔖", "Bookmarking tweet", "bookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔖", "Bookmarking tweet", "bookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def bookmark(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def bookmark(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Bookmark a tweet. TWEET_ID is the numeric tweet ID."""
-    _write_action("🔖", "Bookmarking tweet", "bookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔖", "Bookmarking tweet", "bookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def unfavorite(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def unfavorite(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Remove a tweet from bookmarks (unfavorite). TWEET_ID is the numeric tweet ID."""
-    _write_action("🔖", "Removing bookmark", "unbookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔖", "Removing bookmark", "unbookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 @cli.command()
 @click.argument("tweet_id")
 @structured_output_options
-def unbookmark(tweet_id, as_json, as_yaml):
-    # type: (str, bool, bool) -> None
+@write_command_options()
+def unbookmark(tweet_id, as_json, as_yaml, dry_run):
+    # type: (str, bool, bool, bool) -> None
     """Remove a tweet from bookmarks. TWEET_ID is the numeric tweet ID."""
-    _write_action("🔖", "Removing bookmark", "unbookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml)
+    _write_action("🔖", "Removing bookmark", "unbookmark_tweet", tweet_id, as_json=as_json, as_yaml=as_yaml, dry_run=dry_run)
 
 
 

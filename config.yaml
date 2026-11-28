@@ -1,3 +1,7 @@
+# Ask "Send?" before post/reply/quote/article-publish in an interactive terminal
+# (skip once with --yes / -y; never prompts when piped or with --json/--yaml)
+confirm: true
+
 fetch:
   count: 50
 

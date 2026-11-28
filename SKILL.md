@@ -200,7 +200,8 @@ twitter quote 1234567890 "Interesting take"          # Quote-tweet
 twitter quote 1234567890 "Look" -i chart.png         # Quote with image
 twitter quote 1234567890 "Clip" -V clip.mp4          # Quote with video
 twitter article-publish post.md --title "My Post"    # Publish X Article from Markdown (--draft for draft)
-twitter delete 1234567890                            # Delete tweet
+twitter post "Draft" --dry-run                       # Preview a write without sending (all write commands)
+twitter delete 1234567890 --yes                      # Delete tweet (--yes required when stdin is not a terminal)
 twitter like 1234567890                              # Like
 twitter unlike 1234567890                            # Unlike
 twitter retweet 1234567890                           # Retweet
